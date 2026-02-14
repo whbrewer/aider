@@ -78,6 +78,12 @@ def get_parser(default_config_files, git_root):
         help="Specify the api base url",
     )
     group.add_argument(
+        "--force-openai-api-base",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Force using the --openai-api-base for all models",
+    )
+    group.add_argument(
         "--openai-api-type",
         help="(deprecated, use --set-env OPENAI_API_TYPE=<value>)",
     )

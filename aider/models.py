@@ -316,13 +316,22 @@ model_info_manager = ModelInfoManager()
 
 class Model(ModelSettings):
     def __init__(
-        self, model, weak_model=None, editor_model=None, editor_edit_format=None, verbose=False
+        self,
+        model,
+        weak_model=None,
+        editor_model=None,
+        editor_edit_format=None,
+        verbose=False,
+        force_openai_api_base=False,
+        openai_api_base=None,
     ):
         # Map any alias to its canonical name
         model = MODEL_ALIASES.get(model, model)
 
         self.name = model
         self.verbose = verbose
+        self.force_openai_api_base = force_openai_api_base
+        self.openai_api_base = openai_api_base
 
         self.max_chat_history_tokens = 1024
         self.weak_model = None
@@ -335,17 +344,31 @@ class Model(ModelSettings):
 
         self.info = self.get_model_info(model)
 
-        # Are all needed keys/params available?
-        res = self.validate_environment()
-        self.missing_keys = res.get("missing_keys")
-        self.keys_in_environment = res.get("keys_in_environment")
-
         max_input_tokens = self.info.get("max_input_tokens") or 0
         # Calculate max_chat_history_tokens as 1/16th of max_input_tokens,
         # with minimum 1k and maximum 8k
         self.max_chat_history_tokens = min(max(max_input_tokens / 16, 1024), 8192)
 
         self.configure_model_settings(model)
+
+        # If forcing openai api base, override provider routing AFTER
+        # configure_model_settings (which would overwrite self.name via _copy_fields).
+        # We DON'T add an "openai/" prefix to self.name because that prefix leaks
+        # into the HTTP request body's "model" field, and the proxy only knows the
+        # bare model name (e.g. "claude-sonnet-4-5", not "openai/claude-sonnet-4-5").
+        # Instead we pass custom_llm_provider="openai" at completion time.
+        if self.force_openai_api_base:
+            # Disable Anthropic-specific features that won't work through
+            # an OpenAI-compatible proxy
+            self.cache_control = False
+            if self.extra_params:
+                self.extra_params.pop("extra_headers", None)
+
+        # Are all needed keys/params available?
+        res = self.validate_environment()
+        self.missing_keys = res.get("missing_keys")
+        self.keys_in_environment = res.get("keys_in_environment")
+
         if weak_model is False:
             self.weak_model_name = None
         else:
@@ -601,6 +624,8 @@ class Model(ModelSettings):
         self.weak_model = Model(
             self.weak_model_name,
             weak_model=False,
+            force_openai_api_base=self.force_openai_api_base,
+            openai_api_base=self.openai_api_base,
         )
         return self.weak_model
 
@@ -620,6 +645,8 @@ class Model(ModelSettings):
             self.editor_model = Model(
                 self.editor_model_name,
                 editor_model=False,
+                force_openai_api_base=self.force_openai_api_base,
+                openai_api_base=self.openai_api_base,
             )
 
         if not self.editor_edit_format:
@@ -696,6 +723,13 @@ class Model(ModelSettings):
 
     def fast_validate_environment(self):
         """Fast path for common models. Avoids forcing litellm import."""
+
+        # When forcing openai api base, we only need OPENAI_API_KEY
+        if self.force_openai_api_base:
+            var = "OPENAI_API_KEY"
+            if os.environ.get(var):
+                return dict(keys_in_environment=[var], missing_keys=[])
+            return None
 
         model = self.name
 
@@ -978,6 +1012,15 @@ class Model(ModelSettings):
             model=self.name,
             stream=stream,
         )
+
+        if self.force_openai_api_base and self.openai_api_base:
+            kwargs["api_base"] = self.openai_api_base
+            kwargs["custom_llm_provider"] = "openai"
+            kwargs["api_key"] = os.environ.get("OPENAI_API_KEY")
+            # Override the User-Agent header that the OpenAI SDK sets
+            # (e.g. "OpenAI/Python 2.20.0") because some proxies/WAFs
+            # block requests with that User-Agent.
+            kwargs["extra_headers"] = {"User-Agent": "Aider/" + __version__}
 
         if self.use_temperature is not False:
             if temperature is None:

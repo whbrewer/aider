@@ -825,6 +825,8 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
         editor_model=args.editor_model,
         editor_edit_format=args.editor_edit_format,
         verbose=args.verbose,
+        force_openai_api_base=args.force_openai_api_base,
+        openai_api_base=args.openai_api_base,
     )
 
     # Check if deprecated remove_reasoning is set

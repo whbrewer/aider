@@ -264,21 +264,26 @@ class TestModels(unittest.TestCase):
         self.assertEqual(model.get_repo_map_tokens(), 1024)
 
         # Test minimum boundary (max_input_tokens < 8192)
+        model = Model("gpt-4")
         model.info = {"max_input_tokens": 4096}
         self.assertEqual(model.get_repo_map_tokens(), 1024)
 
         # Test middle range (max_input_tokens = 16384)
+        model = Model("gpt-4")
         model.info = {"max_input_tokens": 16384}
         self.assertEqual(model.get_repo_map_tokens(), 2048)
 
         # Test maximum boundary (max_input_tokens > 32768)
+        model = Model("gpt-4")
         model.info = {"max_input_tokens": 65536}
         self.assertEqual(model.get_repo_map_tokens(), 4096)
 
         # Test exact boundary values
+        model = Model("gpt-4")
         model.info = {"max_input_tokens": 8192}
         self.assertEqual(model.get_repo_map_tokens(), 1024)
 
+        model = Model("gpt-4")
         model.info = {"max_input_tokens": 32768}
         self.assertEqual(model.get_repo_map_tokens(), 4096)
 
@@ -558,6 +563,59 @@ class TestModels(unittest.TestCase):
             timeout=600,
         )
 
+    @patch("aider.models.litellm.completion")
+    def test_force_openai_api_base(self, mock_completion):
+        messages = [{"role": "user", "content": "Hello"}]
 
-if __name__ == "__main__":
-    unittest.main()
+        # Test case 1: force_openai_api_base is True and openai_api_base is provided
+        custom_api_base = "https://my.custom.api/v1"
+        model = Model(
+            "claude-sonnet-4-5",
+            force_openai_api_base=True,
+            openai_api_base=custom_api_base,
+        )
+        # Model name should NOT have openai/ prefix (it leaks into request body)
+        self.assertEqual(model.name, "claude-sonnet-4-5")
+        # Anthropic-specific features should be disabled
+        self.assertFalse(model.cache_control)
+        model.send_completion(messages, functions=None, stream=False)
+        self.assertEqual(mock_completion.call_args.kwargs["api_base"], custom_api_base)
+        self.assertEqual(mock_completion.call_args.kwargs["custom_llm_provider"], "openai")
+        # User-Agent override to avoid proxy/WAF blocks
+        self.assertIn("User-Agent", mock_completion.call_args.kwargs["extra_headers"])
+
+        # Test case 2: force_openai_api_base is False
+        model = Model(
+            "claude-sonnet-4-5",
+            force_openai_api_base=False,
+            openai_api_base=custom_api_base,
+        )
+        self.assertEqual(model.name, "claude-sonnet-4-5")
+        mock_completion.reset_mock()
+        model.send_completion(messages, functions=None, stream=False)
+        self.assertNotIn("api_base", mock_completion.call_args.kwargs)
+        self.assertNotIn("custom_llm_provider", mock_completion.call_args.kwargs)
+
+        # Test case 3: force_openai_api_base is True but openai_api_base is None
+        model = Model(
+            "claude-sonnet-4-5",
+            force_openai_api_base=True,
+            openai_api_base=None,
+        )
+        self.assertEqual(model.name, "claude-sonnet-4-5")
+        mock_completion.reset_mock()
+        model.send_completion(messages, functions=None, stream=False)
+        self.assertNotIn("api_base", mock_completion.call_args.kwargs)
+
+        # Test case 4: weak_model and editor_model inherit force settings
+        model = Model(
+            "claude-sonnet-4-5",
+            force_openai_api_base=True,
+            openai_api_base=custom_api_base,
+        )
+        if model.weak_model and model.weak_model is not model:
+            self.assertFalse(model.weak_model.cache_control)
+            self.assertTrue(model.weak_model.force_openai_api_base)
+        if model.editor_model and model.editor_model is not model:
+            self.assertFalse(model.editor_model.cache_control)
+            self.assertTrue(model.editor_model.force_openai_api_base)
